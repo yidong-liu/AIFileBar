@@ -335,6 +335,44 @@ struct MenuBarRootView: View {
                         .foregroundStyle(.secondary)
                 }
 
+                configGroup(t("版本与更新", "Version & Updates")) {
+                    Text("\(t("当前版本", "Current Version"))：\(store.appVersionText)")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+
+                    Text("\(t("更新状态", "Update Status"))：\(store.updateCheckStatusText)")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+
+                    if !store.latestReleaseName.isEmpty {
+                        Text("\(t("最新 Release", "Latest Release"))：\(store.latestReleaseName)")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Toggle(t("启动时自动检查更新", "Check for updates on launch"), isOn: Binding(
+                        get: { store.systemSettings.automaticallyChecksForUpdates },
+                        set: { store.updateAutomaticallyChecksForUpdates($0) }
+                    ))
+
+                    HStack(spacing: 8) {
+                        Button(store.isCheckingForUpdates ? t("检查中...", "Checking...") : t("立即检查更新", "Check Now")) {
+                            Task {
+                                await store.checkForUpdates()
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(store.isCheckingForUpdates)
+
+                        Button(t("打开 Releases 页面", "Open Releases")) {
+                            store.openReleasesPage()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+
                 configGroup(t("文件监听策略", "File Filtering")) {
                     Text(t("这里只做 AI 事件文件路径过滤，不扫描业务目录。", "This only filters file paths from AI events and does not scan project folders."))
                         .font(.footnote)

@@ -73,6 +73,8 @@ enum OpenCodeEventClientError: LocalizedError {
 }
 
 struct OpenCodeEventClient {
+    private let outputPathExtractor = OutputPathExtractor()
+
     func stream(from connection: OpenCodeServerConnection, onEvent: @escaping @Sendable (OpenCodeStreamEvent) -> Void) async throws {
         let paths = ["/global/event", "/event"]
 
@@ -237,6 +239,11 @@ struct OpenCodeEventClient {
                 return .fileReference(path: filePath, referencedAt: part.referencedAt, isModified: true)
             }
 
+            if let outputPath = outputPathExtractor.firstPath(in: part.outputText) {
+                OpenCodeDebugLogger.log("parsed fileReference source=message.part.updated.output path=\(outputPath)")
+                return .fileReference(path: outputPath, referencedAt: part.referencedAt, isModified: part.isModified)
+            }
+
             if let part = event.properties.part {
                 OpenCodeDebugLogger.log("message.part.updated ignored partType=\(part.type)")
             }
@@ -361,6 +368,22 @@ private struct PartPayload: Decodable {
         return nil
     }
 
+    var outputText: String {
+        var components: [String] = []
+
+        if let output = state?.output, !output.isEmpty {
+            components.append(output)
+        }
+        if let title = state?.title, !title.isEmpty {
+            components.append(title)
+        }
+        if let metadataPreview = state?.metadata?.preview, !metadataPreview.isEmpty {
+            components.append(metadataPreview)
+        }
+
+        return components.joined(separator: "\n")
+    }
+
     var isModified: Bool {
         if type == "patch" {
             return true
@@ -401,10 +424,13 @@ private struct ToolStatePayload: Decodable {
     let metadata: ToolMetadataPayload?
     let input: ToolInputPayload?
     let time: TimePayload?
+    let output: String?
+    let title: String?
 }
 
 private struct ToolMetadataPayload: Decodable {
     let files: [ToolMetadataFilePayload]?
+    let preview: String?
 }
 
 private struct ToolMetadataFilePayload: Decodable {
@@ -594,5 +620,64 @@ private extension String {
         }
 
         return String(self[captureRange])
+    }
+}
+
+private struct OutputPathExtractor {
+    private let absolutePathRegex = try? NSRegularExpression(
+        pattern: #"(?:(?<=^)|(?<=[\s\(\[\{<"']))(/(?:Users|tmp|private|var|Volumes|Applications)/[^\s\]\[\)\}"'`<>,]+)"#
+    )
+    private let fileURLRegex = try? NSRegularExpression(pattern: #"file:///[^\s\]\[\)\}"'`<>,]+"#)
+
+    func firstPath(in text: String) -> String? {
+        for path in paths(in: text) {
+            return path
+        }
+        return nil
+    }
+
+    func paths(in text: String) -> [String] {
+        guard !text.isEmpty else { return [] }
+        var results: Set<String> = []
+
+        if let absolutePathRegex {
+            let range = NSRange(text.startIndex..., in: text)
+            for match in absolutePathRegex.matches(in: text, range: range) {
+                guard match.numberOfRanges > 1,
+                      let captureRange = Range(match.range(at: 1), in: text) else {
+                    continue
+                }
+                if let cleaned = normalizePath(String(text[captureRange])) {
+                    results.insert(cleaned)
+                }
+            }
+        }
+
+        if let fileURLRegex {
+            let range = NSRange(text.startIndex..., in: text)
+            for match in fileURLRegex.matches(in: text, range: range) {
+                guard let captureRange = Range(match.range, in: text) else { continue }
+                let raw = String(text[captureRange])
+                if let url = URL(string: raw), url.isFileURL,
+                   let cleaned = normalizePath(url.path) {
+                    results.insert(cleaned)
+                }
+            }
+        }
+
+        return Array(results)
+    }
+
+    private func normalizePath(_ raw: String) -> String? {
+        let cleaned = raw
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?"))
+            .replacingOccurrences(of: "\\", with: "")
+        guard cleaned.hasPrefix("/"),
+              !cleaned.hasSuffix("/"),
+              !cleaned.contains("\n"),
+              !cleaned.hasPrefix("//") else {
+            return nil
+        }
+        return cleaned
     }
 }

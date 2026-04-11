@@ -283,6 +283,40 @@ struct SettingsView: View {
                 .padding(.top, 6)
             }
 
+            GroupBox("版本与更新") {
+                VStack(alignment: .leading, spacing: 12) {
+                    row(title: "当前版本", value: store.appVersionText)
+                    row(title: "更新状态", value: store.updateCheckStatusText)
+
+                    if !store.latestReleaseName.isEmpty {
+                        row(title: "最新 Release", value: store.latestReleaseName)
+                    }
+
+                    Toggle("启动时自动检查更新", isOn: Binding(
+                        get: { store.systemSettings.automaticallyChecksForUpdates },
+                        set: { store.updateAutomaticallyChecksForUpdates($0) }
+                    ))
+
+                    HStack {
+                        Button(store.isCheckingForUpdates ? "检查中..." : "立即检查更新") {
+                            Task {
+                                await store.checkForUpdates()
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(store.isCheckingForUpdates)
+
+                        Button("打开 Releases 页面") {
+                            store.openReleasesPage()
+                        }
+                        .buttonStyle(.bordered)
+
+                        Spacer()
+                    }
+                }
+                .padding(.top, 6)
+            }
+
             GroupBox("当前状态") {
                 VStack(alignment: .leading, spacing: 12) {
                     row(title: "连接状态", value: store.integration.connectionSummary)

@@ -14,6 +14,10 @@ final class FileWatchStore: NSObject, ObservableObject {
     @Published var statusText = "准备连接 OpenCode 和 Codex"
     @Published var codexStatusText = "正在等待 Codex 会话"
     @Published var configurationStatusText = ""
+    @Published var updateCheckStatusText = "尚未检查更新"
+    @Published var latestReleaseName = ""
+    @Published var latestReleaseURL: URL?
+    @Published var isCheckingForUpdates = false
 
     private let userDefaults = UserDefaults.standard
     private let integrationKey = "ai-file-bar.opencode.integration"
@@ -63,6 +67,11 @@ final class FileWatchStore: NSObject, ObservableObject {
         OpenCodeDebugLogger.log("store_init enabled=\(integration.isEnabled) override=\(integration.endpointOverride)")
         refreshStream(reason: "init")
         startCodexWatcherIfNeeded()
+        if systemSettings.automaticallyChecksForUpdates {
+            Task {
+                await checkForUpdates(userInitiated: false)
+            }
+        }
     }
 
     deinit {
@@ -149,6 +158,10 @@ final class FileWatchStore: NSObject, ObservableObject {
 
     var configurationFilePath: String {
         configurationFileURL().path
+    }
+
+    var appVersionText: String {
+        AppRuntimeInfo.displayVersion
     }
 
     func refresh() {
@@ -280,6 +293,16 @@ final class FileWatchStore: NSObject, ObservableObject {
     func updateListeningPorts(_ value: String) {
         systemSettings.listeningPortsText = value
         persistSystemSettings()
+    }
+
+    func updateAutomaticallyChecksForUpdates(_ value: Bool) {
+        systemSettings.automaticallyChecksForUpdates = value
+        persistSystemSettings()
+        if value {
+            Task {
+                await checkForUpdates(userInitiated: false)
+            }
+        }
     }
 
     func updateMonitoredRoots(_ value: String) {
@@ -422,6 +445,44 @@ final class FileWatchStore: NSObject, ObservableObject {
         updateEndpointOverride(normalizedValue)
         let reason = previousValue == normalizedValue ? "settings_reconnect" : "settings_endpoint_changed"
         refreshStream(forceReconnect: true, reason: reason)
+    }
+
+    func checkForUpdates(userInitiated: Bool = true) async {
+        if isCheckingForUpdates {
+            if userInitiated {
+                updateCheckStatusText = "正在检查更新，请稍候"
+            }
+            return
+        }
+
+        isCheckingForUpdates = true
+        if userInitiated {
+            updateCheckStatusText = "正在检查 GitHub Releases..."
+        }
+
+        defer {
+            isCheckingForUpdates = false
+        }
+
+        do {
+            let release = try await AppUpdateService.fetchLatestRelease()
+            latestReleaseName = release.displayName
+            latestReleaseURL = release.htmlURL
+
+            if AppUpdateService.isRemoteVersionNewer(remote: release.normalizedVersion, local: AppRuntimeInfo.currentVersion) {
+                updateCheckStatusText = "发现新版本：\(release.tagName)"
+            } else {
+                updateCheckStatusText = "当前已是最新版本：\(AppRuntimeInfo.currentVersion)"
+            }
+        } catch {
+            let fallback = error.localizedDescription.isEmpty ? "检查更新失败" : error.localizedDescription
+            updateCheckStatusText = userInitiated ? fallback : "自动检查更新失败：\(fallback)"
+        }
+    }
+
+    func openReleasesPage() {
+        let url = latestReleaseURL ?? AppRuntimeInfo.releasesPageURL
+        NSWorkspace.shared.open(url)
     }
 
     private func refreshStream(forceReconnect: Bool = false, reason: String) {

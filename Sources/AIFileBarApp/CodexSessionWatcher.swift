@@ -10,7 +10,7 @@ final class CodexSessionWatcher: @unchecked Sendable {
     private let fileManager: FileManager
     private let sessionsRootURL: URL
     private var offsetsByFile: [String: UInt64] = [:]
-    private let pathRegex = try? NSRegularExpression(pattern: #"/Users/[^\s\]\[\)\("'`]+"#)
+    private let outputPathExtractor = OutputPathExtractor()
 
     init(
         fileManager: FileManager = .default,
@@ -171,15 +171,7 @@ final class CodexSessionWatcher: @unchecked Sendable {
     }
 
     private func extractPaths(from text: String) -> [String] {
-        guard let pathRegex else { return [] }
-        let nsRange = NSRange(text.startIndex..., in: text)
-        return pathRegex.matches(in: text, range: nsRange).compactMap { match in
-            guard let range = Range(match.range, in: text) else { return nil }
-            let raw = String(text[range])
-            let cleaned = raw.trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?")).replacingOccurrences(of: "\\", with: "")
-            guard !cleaned.hasSuffix("/"), !cleaned.contains("\n") else { return nil }
-            return cleaned
-        }
+        outputPathExtractor.paths(in: text)
     }
 
     private func parseTimestamp(from value: String?) -> Date {
@@ -187,5 +179,56 @@ final class CodexSessionWatcher: @unchecked Sendable {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return formatter.date(from: value) ?? Date()
+    }
+}
+
+private struct OutputPathExtractor {
+    private let absolutePathRegex = try? NSRegularExpression(
+        pattern: #"(?:(?<=^)|(?<=[\s\(\[\{<"']))(/(?:Users|tmp|private|var|Volumes|Applications)/[^\s\]\[\)\}"'`<>,]+)"#
+    )
+    private let fileURLRegex = try? NSRegularExpression(pattern: #"file:///[^\s\]\[\)\}"'`<>,]+"#)
+
+    func paths(in text: String) -> [String] {
+        var results: Set<String> = []
+
+        if let absolutePathRegex {
+            let range = NSRange(text.startIndex..., in: text)
+            for match in absolutePathRegex.matches(in: text, range: range) {
+                guard match.numberOfRanges > 1,
+                      let captureRange = Range(match.range(at: 1), in: text) else {
+                    continue
+                }
+                if let cleaned = normalizePath(String(text[captureRange])) {
+                    results.insert(cleaned)
+                }
+            }
+        }
+
+        if let fileURLRegex {
+            let range = NSRange(text.startIndex..., in: text)
+            for match in fileURLRegex.matches(in: text, range: range) {
+                guard let captureRange = Range(match.range, in: text) else { continue }
+                let raw = String(text[captureRange])
+                if let url = URL(string: raw), url.isFileURL,
+                   let cleaned = normalizePath(url.path) {
+                    results.insert(cleaned)
+                }
+            }
+        }
+
+        return Array(results)
+    }
+
+    private func normalizePath(_ raw: String) -> String? {
+        let cleaned = raw
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?"))
+            .replacingOccurrences(of: "\\", with: "")
+        guard cleaned.hasPrefix("/"),
+              !cleaned.hasSuffix("/"),
+              !cleaned.contains("\n"),
+              !cleaned.hasPrefix("//") else {
+            return nil
+        }
+        return cleaned
     }
 }

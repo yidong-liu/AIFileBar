@@ -82,17 +82,20 @@ struct AppSystemSettings: Codable, Equatable {
     var listeningPortsText: String
     var theme: AppTheme
     var language: AppLanguage
+    var automaticallyChecksForUpdates: Bool
 
     init(
         preferredEditor: PreferredEditor = .systemDefault,
         listeningPortsText: String = "55133, 55222, 50605",
         theme: AppTheme = .system,
-        language: AppLanguage = .chinese
+        language: AppLanguage = .chinese,
+        automaticallyChecksForUpdates: Bool = true
     ) {
         self.preferredEditor = preferredEditor
         self.listeningPortsText = listeningPortsText
         self.theme = theme
         self.language = language
+        self.automaticallyChecksForUpdates = automaticallyChecksForUpdates
     }
 }
 

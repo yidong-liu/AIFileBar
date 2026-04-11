@@ -1,5 +1,9 @@
 # AIFileBar
 
+<p align="center">
+  <img src="./docs/assets/aifilebar-icon-option-3-256.png" alt="AIFileBar icon" width="128" height="128" />
+</p>
+
 AIFileBar is a native macOS menu bar app for collecting and browsing local files mentioned by AI coding tools.
 
 It listens to real OpenCode and Codex events, extracts file paths from those events, and shows them in a searchable desktop UI with a file tree, file cards, unread state, filtering, and quick open actions.

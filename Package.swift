@@ -18,7 +18,10 @@ let package = Package(
             dependencies: [
                 .product(name: "MijickCalendarView", package: "CalendarView")
             ],
-            path: "Sources/AIFileBarApp"
+            path: "Sources/AIFileBarApp",
+            resources: [
+                .process("Resources")
+            ]
         ),
         .testTarget(
             name: "AIFileBarAppTests",

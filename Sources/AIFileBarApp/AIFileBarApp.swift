@@ -20,7 +20,15 @@ final class AIFileBarAppDelegate: NSObject, NSApplicationDelegate {
     private var timeFilterCancellable: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        guard SingleInstanceGuard.shared.acquireOrNotifyExisting(activate: { [weak self] in
+            self?.showMainWindow(nil)
+        }) else {
+            NSApplication.shared.terminate(nil)
+            return
+        }
+
         NSApplication.shared.setActivationPolicy(.regular)
+        configureApplicationIcon()
         configureMainWindow()
         configureStatusItem()
         statusItem?.isVisible = true
@@ -67,11 +75,22 @@ final class AIFileBarAppDelegate: NSObject, NSApplicationDelegate {
         self.mainWindow = window
     }
 
+    private func configureApplicationIcon() {
+        guard let iconURL = Bundle.module.url(forResource: "AppIcon", withExtension: "png"),
+              let icon = NSImage(contentsOf: iconURL) else {
+            return
+        }
+        icon.size = NSSize(width: 1024, height: 1024)
+        NSApplication.shared.applicationIconImage = icon
+    }
+
     private func configureStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = item.button {
             button.title = ""
             button.imagePosition = .imageOnly
+            button.imageScaling = .scaleProportionallyDown
+            button.image = configuredMenuBarBaseImage()
             button.image = menuBarImage(unreadCount: appStore.unreadFilesCount)
             button.toolTip = menuBarTooltip()
             button.appearsDisabled = false
@@ -122,6 +141,16 @@ final class AIFileBarAppDelegate: NSObject, NSApplicationDelegate {
         statusItem?.button?.toolTip = menuBarTooltip()
     }
 
+    private func configuredMenuBarBaseImage() -> NSImage? {
+        guard let iconURL = Bundle.module.url(forResource: "MenuBarIconTemplate", withExtension: "png"),
+              let icon = NSImage(contentsOf: iconURL) else {
+            return nil
+        }
+        icon.isTemplate = true
+        icon.size = NSSize(width: 18, height: 18)
+        return icon
+    }
+
     private func menuBarTooltip() -> String {
         let compactStatus = appStore.statusText
             .replacingOccurrences(of: "\n", with: " ")
@@ -130,33 +159,56 @@ final class AIFileBarAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func menuBarImage(unreadCount: Int) -> NSImage {
-        let size = NSSize(width: 44, height: 18)
+        if unreadCount == 0, let baseIcon = configuredMenuBarBaseImage() {
+            return baseIcon
+        }
+
+        let size = NSSize(width: 22, height: 18)
         let image = NSImage(size: size)
         image.isTemplate = false
 
         image.lockFocus()
 
-        let textParagraph = NSMutableParagraphStyle()
-        textParagraph.alignment = .center
-        let textRect = NSRect(x: 0.0, y: 1.8, width: 31, height: 14)
-        let textAttributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedSystemFont(ofSize: 13.2, weight: .bold),
-            .foregroundColor: NSColor.white,
-            .paragraphStyle: textParagraph,
-            .kern: 0.9
-        ]
-        "AIF".draw(in: textRect, withAttributes: textAttributes)
+        let iconColor = NSColor.white
+        let folderPath = NSBezierPath()
+        folderPath.lineWidth = 1.7
+        folderPath.lineJoinStyle = .round
+        folderPath.lineCapStyle = .round
+        folderPath.move(to: NSPoint(x: 2.0, y: 4.8))
+        folderPath.line(to: NSPoint(x: 2.0, y: 12.4))
+        folderPath.curve(to: NSPoint(x: 4.2, y: 14.2), controlPoint1: NSPoint(x: 2.0, y: 13.6), controlPoint2: NSPoint(x: 2.8, y: 14.2))
+        folderPath.line(to: NSPoint(x: 8.0, y: 14.2))
+        folderPath.curve(to: NSPoint(x: 9.8, y: 15.6), controlPoint1: NSPoint(x: 8.8, y: 14.2), controlPoint2: NSPoint(x: 9.1, y: 15.6))
+        folderPath.line(to: NSPoint(x: 12.7, y: 15.6))
+        folderPath.curve(to: NSPoint(x: 15.0, y: 13.9), controlPoint1: NSPoint(x: 13.9, y: 15.6), controlPoint2: NSPoint(x: 14.7, y: 15.0))
+        folderPath.line(to: NSPoint(x: 18.0, y: 13.9))
+        folderPath.curve(to: NSPoint(x: 20.0, y: 12.0), controlPoint1: NSPoint(x: 19.1, y: 13.9), controlPoint2: NSPoint(x: 20.0, y: 13.0))
+        folderPath.line(to: NSPoint(x: 20.0, y: 4.8))
+        folderPath.curve(to: NSPoint(x: 18.0, y: 2.8), controlPoint1: NSPoint(x: 20.0, y: 3.7), controlPoint2: NSPoint(x: 19.1, y: 2.8))
+        folderPath.line(to: NSPoint(x: 4.0, y: 2.8))
+        folderPath.curve(to: NSPoint(x: 2.0, y: 4.8), controlPoint1: NSPoint(x: 2.9, y: 2.8), controlPoint2: NSPoint(x: 2.0, y: 3.7))
+        iconColor.setStroke()
+        folderPath.stroke()
+
+        let tabPath = NSBezierPath(roundedRect: NSRect(x: 4.1, y: 11.0, width: 6.8, height: 2.6), xRadius: 1.1, yRadius: 1.1)
+        iconColor.withAlphaComponent(0.95).setFill()
+        tabPath.fill()
 
         if unreadCount > 0 {
             let badgeValue = unreadCount > 99 ? "99+" : "\(unreadCount)"
+            let badgeRect = NSRect(x: 13.2, y: 0.6, width: 8.2, height: 8.2)
+            let badgePath = NSBezierPath(ovalIn: badgeRect)
+            iconColor.setFill()
+            badgePath.fill()
+
             let paragraph = NSMutableParagraphStyle()
             paragraph.alignment = .center
             let attributes: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedSystemFont(ofSize: badgeValue.count > 2 ? 7.0 : 8.0, weight: .bold),
-                .foregroundColor: NSColor.white,
+                .font: NSFont.monospacedSystemFont(ofSize: badgeValue.count > 2 ? 5.5 : 6.3, weight: .bold),
+                .foregroundColor: NSColor.black,
                 .paragraphStyle: paragraph
             ]
-            let badgeTextRect = NSRect(x: 30.0, y: 0.9, width: 12.5, height: 8.5)
+            let badgeTextRect = NSRect(x: 13.2, y: 1.3, width: 8.2, height: 6.0)
             badgeValue.draw(in: badgeTextRect, withAttributes: attributes)
         }
 
