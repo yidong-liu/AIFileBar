@@ -1,0 +1,10 @@
+AIFileBar test artifact
+Generated to verify OpenCode file collection.
+Updated to trigger OpenCode file detection.
+Second update to verify live SSE file capture.
+
+Verification ping at 2026-04-10T22:39
+Verification via OpenCode event at 2026-04-10T22:40
+Verification run at 2026-04-11T00:00
+Verification run at 2026-04-11T00:29 by codex validation
+Verification run at 2026-04-11T00:31 second live validation

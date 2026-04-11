@@ -1,0 +1,14 @@
+{
+  "pins" : [
+    {
+      "identity" : "calendarview",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/Mijick/CalendarView.git",
+      "state" : {
+        "branch" : "main",
+        "revision" : "168cf14a50d33684caa2a411bbd0b3f988e9dff6"
+      }
+    }
+  ],
+  "version" : 2
+}
