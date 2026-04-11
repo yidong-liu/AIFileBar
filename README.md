@@ -43,7 +43,9 @@ AIFileBar 严格基于事件驱动：
 
 ## 界面预览
 
-当前截图资源还在整理中，后续会补充正式界面截图。
+<p align="center">
+  <img src="./docs/assets/image.png" alt="AIFileBar 应用界面截图" width="100%" />
+</p>
 
 ## 安装与运行
 
