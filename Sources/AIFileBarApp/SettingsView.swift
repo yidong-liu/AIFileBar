@@ -112,7 +112,7 @@ struct SettingsView: View {
                             .font(.system(size: 12, weight: .regular, design: .monospaced))
                             .frame(height: 92)
                             .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppThemeColors.panelStroke, lineWidth: 1))
-                        Text("每行一个目录。当前：\(store.monitoredRootsSummaryText)")
+                        Text("每行一个目录。默认推荐桌面、文稿与下载；当前：\(store.monitoredRootsSummaryText)")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }

@@ -46,11 +46,12 @@ final class FileWatchStore: NSObject, ObservableObject {
             systemSettings = AppSystemSettings()
         }
 
+        let resolvedFileListeningSettings: FileListeningSettings
         if let data = userDefaults.data(forKey: fileListeningSettingsKey),
            let saved = try? JSONDecoder().decode(FileListeningSettings.self, from: data) {
-            fileListeningSettings = saved
+            resolvedFileListeningSettings = saved
         } else {
-            fileListeningSettings = FileListeningSettings()
+            resolvedFileListeningSettings = FileListeningSettings()
         }
 
         if let data = userDefaults.data(forKey: timeFilterKey),
@@ -61,6 +62,20 @@ final class FileWatchStore: NSObject, ObservableObject {
         if let data = userDefaults.data(forKey: filesKey),
            let saved = try? JSONDecoder().decode([FileRecord].self, from: data) {
             files = saved
+        }
+
+        if resolvedFileListeningSettings.needsDefaultRootsMigration {
+            let migratedSettings = FileListeningSettings(
+                monitoredRootsText: FileListeningSettings.defaultMonitoredRootsText,
+                ignoredRootsText: resolvedFileListeningSettings.ignoredRootsText,
+                ignoreEmptyDirectories: resolvedFileListeningSettings.ignoreEmptyDirectories
+            )
+            fileListeningSettings = migratedSettings
+            if let data = try? JSONEncoder().encode(migratedSettings) {
+                userDefaults.set(data, forKey: fileListeningSettingsKey)
+            }
+        } else {
+            fileListeningSettings = resolvedFileListeningSettings
         }
 
         super.init()

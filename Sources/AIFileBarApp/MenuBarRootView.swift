@@ -378,6 +378,10 @@ struct MenuBarRootView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
 
+                    Text(t("默认推荐桌面、文稿与下载目录，你也可以改成自己的常用位置。", "Desktop, Documents, and Downloads are recommended by default, and you can change them to your own preferred folders."))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+
                     labeledEditor(title: t("默认监听目录", "Allowed Roots"), text: $monitoredRootsText)
                     labeledEditor(title: t("忽略目录", "Ignored Roots"), text: $ignoredRootsText)
 

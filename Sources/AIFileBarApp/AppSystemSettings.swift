@@ -105,7 +105,7 @@ struct FileListeningSettings: Codable, Equatable {
     var ignoreEmptyDirectories: Bool
 
     init(
-        monitoredRootsText: String = NSString(string: "~/workspace").expandingTildeInPath,
+        monitoredRootsText: String = Self.defaultMonitoredRootsText,
         ignoredRootsText: String = "",
         ignoreEmptyDirectories: Bool = true
     ) {
@@ -172,6 +172,37 @@ extension AppTheme {
 }
 
 extension FileListeningSettings {
+    static var defaultMonitoredRootsText: String {
+        let homeDirectory = FileManager.default.homeDirectoryForCurrentUser.path
+        let candidates = [
+            homeDirectory + "/Desktop",
+            homeDirectory + "/Documents",
+            homeDirectory + "/Downloads"
+        ]
+
+        let existingDirectories = candidates.filter {
+            var isDirectory: ObjCBool = false
+            return FileManager.default.fileExists(atPath: $0, isDirectory: &isDirectory) && isDirectory.boolValue
+        }
+
+        if existingDirectories.isEmpty {
+            return homeDirectory
+        }
+
+        return existingDirectories.joined(separator: "\n")
+    }
+
+    var needsDefaultRootsMigration: Bool {
+        let normalized = monitoredRootsText
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let legacyDefaults = [
+            NSString(string: "~/workspace").expandingTildeInPath,
+            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("workspace").path,
+            "/Users/liuyidong/workspace"
+        ]
+        return legacyDefaults.contains(normalized)
+    }
+
     var monitoredRoots: [String] {
         normalizedDirectories(from: monitoredRootsText)
     }
