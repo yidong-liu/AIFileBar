@@ -14,6 +14,7 @@ final class SingleInstanceGuard {
 
     func acquireOrNotifyExisting(activate: @escaping @MainActor () -> Void) -> Bool {
         if lockFileDescriptor >= 0 {
+            AppDebugLogger.info("single_instance_lock_already_owned")
             return true
         }
 
@@ -23,17 +24,21 @@ final class SingleInstanceGuard {
 
         let descriptor = open(lockURL.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
         guard descriptor >= 0 else {
+            AppDebugLogger.error("single_instance_lock_open_failed path=\(lockURL.path)")
             return true
         }
 
         if flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
+            AppDebugLogger.warning("single_instance_lock_held_by_other path=\(lockURL.path)")
             close(descriptor)
             DistributedNotificationCenter.default().post(name: notificationName, object: nil)
             return false
         }
 
         lockFileDescriptor = descriptor
+        AppDebugLogger.info("single_instance_lock_acquired path=\(lockURL.path)")
         observer = DistributedNotificationCenter.default().addObserver(forName: notificationName, object: nil, queue: .main) { _ in
+            AppDebugLogger.info("single_instance_activation_notification_received")
             Task { @MainActor in
                 activate()
             }

@@ -2,6 +2,8 @@ import SwiftUI
 
 private enum MainSidebarTab: String, CaseIterable, Identifiable {
     case files
+    case timeline
+    case data
     case system
 
     var id: String { rawValue }
@@ -10,6 +12,10 @@ private enum MainSidebarTab: String, CaseIterable, Identifiable {
         switch self {
         case .files:
             return "files"
+        case .timeline:
+            return "timeline"
+        case .data:
+            return "data"
         case .system:
             return "system"
         }
@@ -19,6 +25,10 @@ private enum MainSidebarTab: String, CaseIterable, Identifiable {
         switch self {
         case .files:
             return "doc.on.doc"
+        case .timeline:
+            return "timeline.selection"
+        case .data:
+            return "chart.xyaxis.line"
         case .system:
             return "gearshape"
         }
@@ -35,6 +45,8 @@ struct MenuBarRootView: View {
     @State private var monitoredRootsText = ""
     @State private var ignoredRootsText = ""
 
+    private let debugStateEnabled = true
+
     var body: some View {
         VStack(spacing: 12) {
             topBar
@@ -50,8 +62,10 @@ struct MenuBarRootView: View {
         )
         .onAppear {
             syncDraftValuesFromStore()
+            AppDebugLogger.info("menu_bar_root_appear tab=\(selectedSidebarTab.rawValue)")
         }
         .onChange(of: selectedSidebarTab) { tab in
+            AppDebugLogger.info("sidebar_tab_changed tab=\(tab.rawValue)")
             if tab == .files { return }
         }
         .onReceive(NotificationCenter.default.publisher(for: .aiFileBarOpenSystemSettings)) { _ in
@@ -189,6 +203,10 @@ struct MenuBarRootView: View {
             switch selectedSidebarTab {
             case .files:
                 filesPage
+            case .timeline:
+                timelinePage
+            case .data:
+                dataPage
             case .system:
                 systemConfigPanel
             }
@@ -225,6 +243,29 @@ struct MenuBarRootView: View {
         }
     }
 
+    private var timelinePage: some View {
+        ScrollView(.vertical, showsIndicators: true) {
+            VStack(alignment: .leading, spacing: 12) {
+                timelinePageHeader
+                timelineWorkspace
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.trailing, 2)
+        }
+        .scrollIndicators(.visible)
+    }
+
+    private var dataPage: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            dataPageHeader
+            ArchiveDashboardView()
+                .environmentObject(store)
+        }
+        .onAppear {
+            AppDebugLogger.info("data_page_appear archivedCount=\(store.archivedFiles.count) filteredCount=\(store.filteredArchivedFiles.count)")
+        }
+    }
+
     private var filesPageHeader: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
@@ -243,19 +284,93 @@ struct MenuBarRootView: View {
                 .controlSize(.small)
             }
 
-            VStack(spacing: 8) {
-                DateTimeFilterBar()
-                    .environmentObject(store)
+            filterAndDebugHeader(showSelectionStatus: true)
+        }
+    }
 
-                HStack(spacing: 10) {
-                    selectionStatusPill
+    private var timelinePageHeader: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    panelTitle(t("时间线", "Timeline"))
+                    Text(t("按 AI 引用/修改发生顺序浏览文件，替代目录式定位。", "Browse files by AI activity order instead of folder hierarchy."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
 
-                    Spacer()
+                Spacer()
 
-                    actionToolbar
+                modifiedBadge
+            }
+
+            compactSearchField
+
+            filterAndDebugHeader(showSelectionStatus: true)
+        }
+    }
+
+    private var dataPageHeader: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    panelTitle(t("数据", "Data"))
+                    Text(t("不按目录看文件，而是把所有停止监听的数据沉淀为可分析的时间序列与分布视图。", "Move away from folders and turn stopped files into an analyzable time-series dashboard."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                HStack(spacing: 8) {
+                    debugPill(label: "archive", value: store.archivedFilesCountText)
+                    debugPill(label: "query", value: store.dashboardSearchQuery.isEmpty ? "<empty>" : store.dashboardSearchQuery)
                 }
             }
+
+            compactSearchField
         }
+    }
+
+    private var filterAndDebugHeader: some View {
+        filterAndDebugHeader(showSelectionStatus: true)
+    }
+
+    private func filterAndDebugHeader(showSelectionStatus: Bool) -> some View {
+        VStack(spacing: 8) {
+            DateTimeFilterBar()
+                .environmentObject(store)
+
+            if debugStateEnabled {
+                debugStateStrip
+            }
+
+            HStack(spacing: 10) {
+                if showSelectionStatus {
+                    selectionStatusPill
+                }
+
+                Spacer()
+
+                actionToolbar
+            }
+        }
+    }
+
+    private var debugStateStrip: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                debugPill(label: "tab", value: selectedSidebarTab.rawValue)
+                debugPill(label: "all", value: "\(store.files.count)")
+                debugPill(label: "visible", value: "\(store.filteredFilesCount)")
+                debugPill(label: "modified", value: store.modifiedFilesCountText)
+            }
+
+            HStack(spacing: 8) {
+                debugPill(label: "search", value: store.searchText.isEmpty ? "<empty>" : store.searchText)
+                debugPill(label: "time", value: store.timeFilter.isEnabled ? store.timeFilterSummaryText : "off")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var systemConfigPanel: some View {
@@ -475,6 +590,37 @@ struct MenuBarRootView: View {
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
+    private var timelineWorkspace: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 10) {
+                Text(store.sourceSummaryText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Spacer()
+
+                Text(t("按最新活动排序", "Sorted by latest activity"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Text(store.endpointText)
+                    .font(.system(size: 11, weight: .regular, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            FileTimelineView(sections: store.timelineSections)
+                .environmentObject(store)
+        }
+        .padding(14)
+        .background(AppThemeColors.panel)
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(AppThemeColors.panelStroke, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
     private var fileTreeSidebar: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -616,6 +762,21 @@ struct MenuBarRootView: View {
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
+    private func debugPill(label: String, value: String) -> some View {
+        HStack(spacing: 6) {
+            Text(label)
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(AppThemeColors.softFill)
+        .clipShape(Capsule())
+    }
+
     private var actionToolbar: some View {
         HStack(spacing: 8) {
             Button(t("全部已读", "Mark All Read")) {
@@ -696,6 +857,10 @@ struct MenuBarRootView: View {
         switch tab {
         case .files:
             return t("文件", "Files")
+        case .timeline:
+            return t("时间线", "Timeline")
+        case .data:
+            return t("数据", "Data")
         case .system:
             return t("系统配置", "System")
         }

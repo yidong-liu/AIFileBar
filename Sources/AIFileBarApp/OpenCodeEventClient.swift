@@ -2,7 +2,18 @@ import Foundation
 
 enum OpenCodeStreamEvent {
     case connected(URL)
-    case fileReference(path: String, referencedAt: Date, isModified: Bool)
+    case fileReferences([OpenCodeFileReference])
+}
+
+struct OpenCodeFileReference {
+    let path: String
+    let referencedAt: Date
+    let isModified: Bool
+}
+
+private struct ParsedOpenCodePayload {
+    let event: OpenCodeEventEnvelope
+    let directory: String?
 }
 
 enum OpenCodeDebugLogger {
@@ -14,6 +25,7 @@ enum OpenCodeDebugLogger {
     }()
 
     static func log(_ message: String) {
+        AppDebugLogger.info("opencode \(message)")
         let fileManager = FileManager.default
         let directoryURL = logURL.deletingLastPathComponent()
         try? fileManager.createDirectory(at: directoryURL, withIntermediateDirectories: true)
@@ -209,17 +221,22 @@ struct OpenCodeEventClient {
         }
 
         let decoder = JSONDecoder()
-        let event: OpenCodeEventEnvelope?
+        let parsedPayload: ParsedOpenCodePayload?
         if let wrapped = try? decoder.decode(OpenCodeGlobalEventEnvelope.self, from: payload) {
-            event = wrapped.payload
+            parsedPayload = ParsedOpenCodePayload(event: wrapped.payload, directory: wrapped.directory)
         } else {
-            event = try? decoder.decode(OpenCodeEventEnvelope.self, from: payload)
+            parsedPayload = (try? decoder.decode(OpenCodeEventEnvelope.self, from: payload)).map {
+                ParsedOpenCodePayload(event: $0, directory: nil)
+            }
         }
 
-        guard let event else {
+        guard let parsedPayload else {
             OpenCodeDebugLogger.log("decode_failed payload=\(data)")
             return nil
         }
+
+        let event = parsedPayload.event
+        let directory = parsedPayload.directory
 
         let resolvedEventName = eventName ?? event.type
         OpenCodeDebugLogger.log("event type=\(resolvedEventName) payload=\(data)")
@@ -229,19 +246,32 @@ struct OpenCodeEventClient {
                 return nil
             }
 
-            if let filePath = part.filePath {
+            if let filePath = normalizedFilePath(part.filePath, relativeTo: directory) {
                 OpenCodeDebugLogger.log("parsed fileReference source=message.part.updated path=\(filePath)")
-                return .fileReference(path: filePath, referencedAt: part.referencedAt, isModified: part.isModified)
+                return .fileReferences([
+                    OpenCodeFileReference(path: filePath, referencedAt: part.referencedAt, isModified: part.isModified)
+                ])
             }
 
-            if let filePath = part.patchFilePath {
-                OpenCodeDebugLogger.log("parsed fileReference source=message.part.updated.patch_input path=\(filePath)")
-                return .fileReference(path: filePath, referencedAt: part.referencedAt, isModified: true)
+            let patchPaths = part.patchFilePaths.compactMap { normalizedFilePath($0, relativeTo: directory) }
+            if !patchPaths.isEmpty {
+                OpenCodeDebugLogger.log("parsed fileReferences source=message.part.updated.patch_input paths=\(patchPaths.joined(separator: ","))")
+                return .fileReferences(
+                    patchPaths.map {
+                        OpenCodeFileReference(path: $0, referencedAt: part.referencedAt, isModified: true)
+                    }
+                )
             }
 
-            if let outputPath = outputPathExtractor.firstPath(in: part.outputText) {
-                OpenCodeDebugLogger.log("parsed fileReference source=message.part.updated.output path=\(outputPath)")
-                return .fileReference(path: outputPath, referencedAt: part.referencedAt, isModified: part.isModified)
+            let outputPaths = outputPathExtractor.paths(in: part.outputText)
+                .compactMap { normalizedFilePath($0, relativeTo: directory) }
+            if !outputPaths.isEmpty {
+                OpenCodeDebugLogger.log("parsed fileReferences source=message.part.updated.output paths=\(outputPaths.joined(separator: ","))")
+                return .fileReferences(
+                    outputPaths.map {
+                        OpenCodeFileReference(path: $0, referencedAt: part.referencedAt, isModified: part.isModified)
+                    }
+                )
             }
 
             if let part = event.properties.part {
@@ -250,26 +280,82 @@ struct OpenCodeEventClient {
             return nil
 
         case "file.edited":
-            guard let filePath = event.properties.file else {
+            guard let filePath = normalizedFilePath(event.properties.file, relativeTo: directory) else {
                 if let part = event.properties.part {
                     OpenCodeDebugLogger.log("file.edited missing file partType=\(part.type)")
                 }
                 return nil
             }
             OpenCodeDebugLogger.log("parsed fileReference source=file.edited path=\(filePath)")
-            return .fileReference(path: filePath, referencedAt: Date(), isModified: true)
+            return .fileReferences([
+                OpenCodeFileReference(path: filePath, referencedAt: Date(), isModified: true)
+            ])
 
         case "message.updated":
-            guard let diffPath = event.properties.info?.summary?.diffs.first?.file else {
+            let diffCandidates = event.properties.info?.summary?.diffs.map(\ .file) ?? []
+            let diffPaths = normalizedMessageUpdatedPaths(from: diffCandidates, relativeTo: directory)
+            guard !diffPaths.isEmpty else {
                 OpenCodeDebugLogger.log("message.updated ignored noDiffs")
                 return nil
             }
-            OpenCodeDebugLogger.log("parsed fileReference source=message.updated path=\(diffPath)")
-            return .fileReference(path: diffPath, referencedAt: Date(), isModified: true)
+            OpenCodeDebugLogger.log("parsed fileReferences source=message.updated paths=\(diffPaths.joined(separator: ","))")
+            return .fileReferences(
+                diffPaths.map {
+                    OpenCodeFileReference(path: $0, referencedAt: Date(), isModified: true)
+                }
+            )
 
         default:
             return nil
         }
+    }
+
+    private func normalizedFilePath(_ rawPath: String?, relativeTo directory: String?) -> String? {
+        guard let rawPath else { return nil }
+
+        let trimmedPath = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedPath.isEmpty else { return nil }
+
+        if let fileURL = URL(string: trimmedPath), fileURL.isFileURL {
+            return fileURL.standardizedFileURL.path
+        }
+
+        let expandedPath = NSString(string: trimmedPath).expandingTildeInPath
+        if expandedPath.hasPrefix("/") {
+            return URL(fileURLWithPath: expandedPath).standardizedFileURL.path
+        }
+
+        let trimmedDirectory = directory?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let trimmedDirectory, !trimmedDirectory.isEmpty {
+            let expandedDirectory = NSString(string: trimmedDirectory).expandingTildeInPath
+            let resolvedURL = URL(fileURLWithPath: expandedDirectory, isDirectory: true)
+                .appendingPathComponent(expandedPath)
+                .standardizedFileURL
+            OpenCodeDebugLogger.log("normalized_relative_path raw=\(trimmedPath) directory=\(expandedDirectory) resolved=\(resolvedURL.path)")
+            return resolvedURL.path
+        }
+
+        return URL(fileURLWithPath: expandedPath).standardizedFileURL.path
+    }
+
+    private func normalizedMessageUpdatedPaths(from diffPaths: [String], relativeTo directory: String?) -> [String] {
+        var normalizedPaths: [String] = []
+        for rawPath in diffPaths {
+            if let normalized = normalizedFilePath(rawPath, relativeTo: directory) {
+                if normalized.hasPrefix("/") && normalized != "/" {
+                    normalizedPaths.append(normalized)
+                }
+            }
+        }
+
+        if !normalizedPaths.isEmpty {
+            return Array(Set(normalizedPaths)).sorted()
+        }
+
+        if let firstRawPath = diffPaths.first {
+            OpenCodeDebugLogger.log("message.updated fallback_raw_path=\(firstRawPath) directory=\(directory ?? "<nil>")")
+        }
+        return []
     }
 }
 
@@ -316,20 +402,26 @@ private struct PartPayload: Decodable {
     let files: [String]?
 
     var filePath: String? {
+        filePaths.first
+    }
+
+    var filePaths: [String] {
+        var paths: [String] = []
+
         if type == "file" {
             if let sourcePath = source?.filePath {
-                return sourcePath
+                paths.append(sourcePath)
             }
 
             if let url, let fileURL = URL(string: url), fileURL.isFileURL {
-                return fileURL.path
+                paths.append(fileURL.path)
             }
         }
 
         if type == "tool", let attachments = state?.attachments {
             for attachment in attachments {
                 if let path = attachment.filePath {
-                    return path
+                    paths.append(path)
                 }
             }
         }
@@ -337,35 +429,41 @@ private struct PartPayload: Decodable {
         if type == "tool", let metadataFiles = state?.metadata?.files {
             for metadataFile in metadataFiles {
                 if let path = metadataFile.filePath, !path.isEmpty {
-                    return path
+                    paths.append(path)
                 }
             }
         }
 
         if type == "patch", let patchPath = files?.first {
-            return patchPath
+            paths.append(patchPath)
         }
 
-        return nil
+        return Array(NSOrderedSet(array: paths)) as? [String] ?? paths
     }
 
     var patchFilePath: String? {
+        patchFilePaths.first
+    }
+
+    var patchFilePaths: [String] {
         guard type == "tool", tool == "apply_patch",
               let patchText = state?.input?.patchText else {
-            return nil
+            return []
         }
+
+        var paths: [String] = []
 
         for line in patchText.components(separatedBy: .newlines) {
             if line.hasPrefix("*** Update File: ") {
-                return String(line.dropFirst("*** Update File: ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                paths.append(String(line.dropFirst("*** Update File: ".count)).trimmingCharacters(in: .whitespacesAndNewlines))
             }
 
             if line.hasPrefix("*** Add File: ") {
-                return String(line.dropFirst("*** Add File: ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                paths.append(String(line.dropFirst("*** Add File: ".count)).trimmingCharacters(in: .whitespacesAndNewlines))
             }
         }
 
-        return nil
+        return Array(NSOrderedSet(array: paths)) as? [String] ?? paths
     }
 
     var outputText: String {

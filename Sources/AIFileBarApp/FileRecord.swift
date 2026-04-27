@@ -74,8 +74,16 @@ struct FileRecord: Codable, Identifiable, Hashable {
 }
 
 extension FileRecord {
+    var timelineActivityAt: Date {
+        lastModifiedEventAt ?? lastReferencedAt
+    }
+
     var modifiedText: String {
         (lastModifiedEventAt ?? modifiedAt).formatted(date: .abbreviated, time: .shortened)
+    }
+
+    var timelineActivityText: String {
+        timelineActivityAt.formatted(date: .omitted, time: .shortened)
     }
 
     var sizeText: String {

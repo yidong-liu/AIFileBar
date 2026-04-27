@@ -20,20 +20,27 @@ final class AIFileBarAppDelegate: NSObject, NSApplicationDelegate {
     private var timeFilterCancellable: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        AppDebugLogger.reset()
+        AppDebugLogger.info("app_launch_started")
         guard SingleInstanceGuard.shared.acquireOrNotifyExisting(activate: { [weak self] in
+            AppDebugLogger.info("single_instance_activate_existing")
             self?.showMainWindow(nil)
         }) else {
+            AppDebugLogger.warning("single_instance_rejected_new_process")
             NSApplication.shared.terminate(nil)
             return
         }
 
         NSApplication.shared.setActivationPolicy(.regular)
+        AppDebugLogger.info("activation_policy_set_regular")
         configureApplicationIcon()
         configureMainWindow()
         configureStatusItem()
         statusItem?.isVisible = true
+        AppDebugLogger.info("status_item_visible=true")
         NSApplication.shared.activate(ignoringOtherApps: true)
         mainWindow?.makeKeyAndOrderFront(nil)
+        AppDebugLogger.info("main_window_presented visible=\(mainWindow?.isVisible == true)")
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -43,27 +50,30 @@ final class AIFileBarAppDelegate: NSObject, NSApplicationDelegate {
     @objc private func showMainWindow(_ sender: Any?) {
         NSApplication.shared.activate(ignoringOtherApps: true)
         mainWindow?.makeKeyAndOrderFront(nil)
+        AppDebugLogger.info("show_main_window visible=\(mainWindow?.isVisible == true)")
         NotificationCenter.default.post(name: .aiFileBarOpenFiles, object: nil)
     }
 
     @objc private func openSettings(_ sender: Any?) {
         NSApplication.shared.activate(ignoringOtherApps: true)
         mainWindow?.makeKeyAndOrderFront(nil)
+        AppDebugLogger.info("open_settings visible=\(mainWindow?.isVisible == true)")
         NotificationCenter.default.post(name: .aiFileBarOpenSystemSettings, object: nil)
     }
 
     @objc private func quitApp(_ sender: Any?) {
+        AppDebugLogger.info("quit_app_requested")
         NSApplication.shared.terminate(nil)
     }
 
     private func configureMainWindow() {
         let contentView = MenuBarRootView()
             .environmentObject(appStore)
-            .frame(width: 860, height: 620)
+            .frame(minWidth: 1320, minHeight: 760)
 
         let hostingController = NSHostingController(rootView: contentView)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 860, height: 620),
+            contentRect: NSRect(x: 0, y: 0, width: 1320, height: 760),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
@@ -73,15 +83,18 @@ final class AIFileBarAppDelegate: NSObject, NSApplicationDelegate {
         window.isReleasedWhenClosed = false
         window.contentViewController = hostingController
         self.mainWindow = window
+        AppDebugLogger.info("main_window_configured frame=\(Int(window.frame.width))x\(Int(window.frame.height))")
     }
 
     private func configureApplicationIcon() {
         guard let iconURL = Bundle.module.url(forResource: "AppIcon", withExtension: "png"),
               let icon = NSImage(contentsOf: iconURL) else {
+            AppDebugLogger.error("app_icon_missing")
             return
         }
         icon.size = NSSize(width: 1024, height: 1024)
         NSApplication.shared.applicationIconImage = icon
+        AppDebugLogger.info("app_icon_loaded path=\(iconURL.path)")
     }
 
     private func configureStatusItem() {
@@ -94,6 +107,9 @@ final class AIFileBarAppDelegate: NSObject, NSApplicationDelegate {
             button.image = menuBarImage(unreadCount: appStore.unreadFilesCount)
             button.toolTip = menuBarTooltip()
             button.appearsDisabled = false
+            AppDebugLogger.info("status_item_button_configured hasImage=\(button.image != nil)")
+        } else {
+            AppDebugLogger.error("status_item_button_missing")
         }
 
         let menu = NSMenu()
@@ -108,6 +124,7 @@ final class AIFileBarAppDelegate: NSObject, NSApplicationDelegate {
 
         item.menu = menu
         self.statusItem = item
+        AppDebugLogger.info("status_item_menu_configured items=\(menu.items.count)")
         observeStatusItemState()
     }
 

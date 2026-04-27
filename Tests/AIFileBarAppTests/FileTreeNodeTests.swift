@@ -33,22 +33,22 @@ final class FileTreeNodeTests: XCTestCase {
         let tree = FileTreeNode.build(from: [fileC, fileA, fileB])
 
         XCTAssertEqual(tree.count, 2)
-        XCTAssertEqual(tree[0].name, "alpha.txt")
-        XCTAssertNotNil(tree[0].file)
-        XCTAssertEqual(tree[0].relativePath, "alpha.txt")
+        XCTAssertEqual(tree[0].name, "sub")
+        XCTAssertTrue(tree[0].isFolder)
+        XCTAssertEqual(tree[0].children.count, 2)
+        XCTAssertEqual(tree[0].children[0].name, "deep")
+        XCTAssertTrue(tree[0].children[0].isFolder)
+        XCTAssertEqual(tree[0].children[0].children.count, 1)
+        XCTAssertEqual(tree[0].children[0].children[0].name, "gamma.png")
+        XCTAssertNotNil(tree[0].children[0].children[0].file)
+        XCTAssertEqual(tree[0].children[0].children[0].relativePath, "sub/deep/gamma.png")
+        XCTAssertEqual(tree[0].children[1].name, "beta.md")
+        XCTAssertNotNil(tree[0].children[1].file)
+        XCTAssertEqual(tree[0].children[1].relativePath, "sub/beta.md")
 
-        XCTAssertEqual(tree[1].name, "sub")
-        XCTAssertTrue(tree[1].isFolder)
-        XCTAssertEqual(tree[1].children.count, 2)
-        XCTAssertEqual(tree[1].children[0].name, "beta.md")
-        XCTAssertNotNil(tree[1].children[0].file)
-        XCTAssertEqual(tree[1].children[0].relativePath, "sub/beta.md")
-        XCTAssertEqual(tree[1].children[1].name, "deep")
-        XCTAssertTrue(tree[1].children[1].isFolder)
-        XCTAssertEqual(tree[1].children[1].children.count, 1)
-        XCTAssertEqual(tree[1].children[1].children[0].name, "gamma.png")
-        XCTAssertNotNil(tree[1].children[1].children[0].file)
-        XCTAssertEqual(tree[1].children[1].children[0].relativePath, "sub/deep/gamma.png")
+        XCTAssertEqual(tree[1].name, "alpha.txt")
+        XCTAssertNotNil(tree[1].file)
+        XCTAssertEqual(tree[1].relativePath, "alpha.txt")
     }
 
     func testBuildUsesFullPathWhenNoCommonPrefix() throws {
@@ -71,7 +71,16 @@ final class FileTreeNodeTests: XCTestCase {
         let tree = FileTreeNode.build(from: [fileA, fileB])
 
         XCTAssertEqual(tree.count, 2)
-        XCTAssertEqual(tree[0].relativePath, "Users/liuyidong/Documents/report.txt")
-        XCTAssertEqual(tree[1].relativePath, "opt/data/run/log.json")
+        XCTAssertEqual(tree[0].name, "opt")
+        XCTAssertEqual(tree[0].relativePath, "opt")
+        XCTAssertEqual(tree[0].children.first?.name, "data")
+        XCTAssertEqual(tree[0].children.first?.children.first?.name, "run")
+        XCTAssertEqual(tree[0].children.first?.children.first?.children.first?.relativePath, "opt/data/run/log.json")
+
+        XCTAssertEqual(tree[1].name, "Users")
+        XCTAssertEqual(tree[1].relativePath, "Users")
+        XCTAssertEqual(tree[1].children.first?.name, "liuyidong")
+        XCTAssertEqual(tree[1].children.first?.children.first?.name, "Documents")
+        XCTAssertEqual(tree[1].children.first?.children.first?.children.first?.relativePath, "Users/liuyidong/Documents/report.txt")
     }
 }

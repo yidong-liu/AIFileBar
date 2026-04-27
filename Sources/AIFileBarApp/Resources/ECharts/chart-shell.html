@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+<style>
+html, body, #chart {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+}
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+}
+</style>
+<script>
+window.__chartBoot = {
+  shellLoadedAt: Date.now(),
+  scriptTagURL: new URL('echarts.min.js', window.location.href).toString()
+};
+console.log('chart-shell bootstrap', window.location.href, window.__chartBoot.scriptTagURL);
+</script>
+<script>
+(function() {
+  const script = document.createElement('script');
+  script.src = './echarts.min.js';
+  script.onload = function() {
+    console.log('chart-shell script-load', script.src, typeof window.echarts);
+  };
+  script.onerror = function(event) {
+    console.error('chart-shell script-error', script.src, event && event.type ? event.type : 'unknown');
+  };
+  document.head.appendChild(script);
+})();
+</script>
+<script>
+console.log('chart-shell after-script', typeof window.echarts);
+</script>
+</head>
+<body>
+<div id="chart"></div>
+<script>
+let chart = null;
+let pendingOption = null;
+
+function ensureChart() {
+  const el = document.getElementById('chart');
+  if (!chart && window.echarts && el) {
+    console.log('chart-shell init-chart', typeof window.echarts, el.clientWidth, el.clientHeight);
+    chart = echarts.init(el, null, { renderer: 'canvas' });
+    window.addEventListener('resize', () => {
+      if (chart) chart.resize();
+    });
+  }
+  return chart;
+}
+
+window.__updateChart = function(option) {
+  pendingOption = option;
+  const instance = ensureChart();
+   if (!instance) {
+    console.warn('chart-shell update-deferred', typeof window.echarts, !!document.getElementById('chart'));
+   }
+  if (instance && pendingOption) {
+    instance.setOption(pendingOption, true);
+    instance.resize();
+    console.log('chart-shell update-applied');
+  }
+};
+
+(function waitForECharts() {
+  const instance = ensureChart();
+  if (instance && pendingOption) {
+    instance.setOption(pendingOption, true);
+    instance.resize();
+    console.log('chart-shell deferred-update-applied');
+    return;
+  }
+  if (!window.echarts) {
+    console.warn('chart-shell waiting-for-echarts', document.readyState);
+  }
+  setTimeout(waitForECharts, 60);
+})();
+</script>
+</body>
+</html>

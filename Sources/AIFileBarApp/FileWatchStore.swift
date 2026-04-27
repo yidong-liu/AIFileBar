@@ -8,6 +8,7 @@ final class FileWatchStore: NSObject, ObservableObject {
     @Published var fileListeningSettings: FileListeningSettings
     @Published var timeFilter = TimeFilterSettings()
     @Published var files: [FileRecord] = []
+    @Published var archivedFiles: [ArchiveRecord] = []
     @Published var selectedFileIDs: Set<String> = []
     @Published var focusedFileID: String? = nil
     @Published var searchText = ""
@@ -25,13 +26,17 @@ final class FileWatchStore: NSObject, ObservableObject {
     private let fileListeningSettingsKey = "ai-file-bar.file-listening.settings"
     private let timeFilterKey = "ai-file-bar.time-filter"
     private let filesKey = "ai-file-bar.opencode.files"
+    private let archivedFilesKey = "ai-file-bar.archived.files"
     private let eventClient = OpenCodeEventClient()
     private let codexWatcher = CodexSessionWatcher()
     private var streamTask: Task<Void, Never>?
     private var codexTask: Task<Void, Never>?
     private var streamTaskID = UUID()
+    private var openCodeWorktreePathAliases: [String: String] = [:]
 
-    override init() {
+    init(startServices: Bool = true) {
+        let persistedConfiguration = Self.loadPersistedConfiguration()
+
         if let data = userDefaults.data(forKey: integrationKey),
            let saved = try? JSONDecoder().decode(OpenCodeIntegration.self, from: data) {
             integration = saved
@@ -39,19 +44,27 @@ final class FileWatchStore: NSObject, ObservableObject {
             integration = OpenCodeIntegration()
         }
 
-        if let data = userDefaults.data(forKey: systemSettingsKey),
-           let saved = try? JSONDecoder().decode(AppSystemSettings.self, from: data) {
+        if let persistedConfiguration {
+            systemSettings = persistedConfiguration.systemSettings
+        } else if let data = userDefaults.data(forKey: systemSettingsKey),
+                  let saved = try? JSONDecoder().decode(AppSystemSettings.self, from: data) {
             systemSettings = saved
         } else {
             systemSettings = AppSystemSettings()
         }
 
         let resolvedFileListeningSettings: FileListeningSettings
-        if let data = userDefaults.data(forKey: fileListeningSettingsKey),
-           let saved = try? JSONDecoder().decode(FileListeningSettings.self, from: data) {
+        let loadedFileListeningSettingsFromConfigurationFile: Bool
+        if let persistedConfiguration {
+            resolvedFileListeningSettings = persistedConfiguration.fileListeningSettings
+            loadedFileListeningSettingsFromConfigurationFile = true
+        } else if let data = userDefaults.data(forKey: fileListeningSettingsKey),
+                  let saved = try? JSONDecoder().decode(FileListeningSettings.self, from: data) {
             resolvedFileListeningSettings = saved
+            loadedFileListeningSettingsFromConfigurationFile = false
         } else {
             resolvedFileListeningSettings = FileListeningSettings()
+            loadedFileListeningSettingsFromConfigurationFile = false
         }
 
         if let data = userDefaults.data(forKey: timeFilterKey),
@@ -64,7 +77,15 @@ final class FileWatchStore: NSObject, ObservableObject {
             files = saved
         }
 
-        if resolvedFileListeningSettings.needsDefaultRootsMigration {
+        if let data = userDefaults.data(forKey: archivedFilesKey),
+           let saved = try? JSONDecoder().decode([ArchiveRecord].self, from: data) {
+            archivedFiles = saved.sorted { $0.activityAt > $1.activityAt }
+        }
+
+        // Only migrate legacy UserDefaults values. A settings.json value is explicit user config
+        // and must not be rewritten back to the app defaults on launch.
+        if !loadedFileListeningSettingsFromConfigurationFile,
+           resolvedFileListeningSettings.needsDefaultRootsMigration {
             let migratedSettings = FileListeningSettings(
                 monitoredRootsText: FileListeningSettings.defaultMonitoredRootsText,
                 ignoredRootsText: resolvedFileListeningSettings.ignoredRootsText,
@@ -79,7 +100,11 @@ final class FileWatchStore: NSObject, ObservableObject {
         }
 
         super.init()
-        OpenCodeDebugLogger.log("store_init enabled=\(integration.isEnabled) override=\(integration.endpointOverride)")
+        persistSystemSettings()
+        persistFileListeningSettings()
+        sanitizeTimeFilterIfNeeded()
+        OpenCodeDebugLogger.log("store_init enabled=\(integration.isEnabled) override=\(integration.endpointOverride) startServices=\(startServices)")
+        guard startServices else { return }
         refreshStream(reason: "init")
         startCodexWatcherIfNeeded()
         if systemSettings.automaticallyChecksForUpdates {
@@ -115,12 +140,80 @@ final class FileWatchStore: NSObject, ObservableObject {
         FileTreeNode.build(from: filteredFiles)
     }
 
+    var timelineSections: [FileTimelineSection] {
+        FileTimelineSection.build(from: filteredFiles, isEnglish: isEnglish)
+    }
+
+    var dashboardSearchQuery: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines).localizedLowercase
+    }
+
+    var filteredArchivedFiles: [ArchiveRecord] {
+        let query = dashboardSearchQuery
+        return archivedFiles.filter { record in
+            query.isEmpty
+                || record.file.fileName.localizedLowercase.contains(query)
+                || record.file.path.localizedLowercase.contains(query)
+                || record.file.sourceName.localizedLowercase.contains(query)
+                || record.reason.rawValue.localizedLowercase.contains(query)
+        }
+    }
+
+    var archivedFilesCountText: String {
+        "\(archivedFiles.count)"
+    }
+
+    var archiveInsights: [String] {
+        let records = filteredArchivedFiles
+        guard !records.isEmpty else {
+            return isEnglish
+                ? ["No archived file data yet. Stop listening to a file to build the dashboard."]
+                : ["暂时还没有归档数据。对任意文件执行“停止监听”后，这里会开始形成统计图表。"]
+        }
+
+        let topSource = Dictionary(grouping: records, by: { $0.file.sourceName })
+            .mapValues(\.count)
+            .max { lhs, rhs in lhs.value < rhs.value }
+        let modifiedRatio = Double(records.filter { $0.file.isModified }.count) / Double(max(records.count, 1))
+        let recentCount = records.filter { Calendar.current.isDate($0.archivedAt, inSameDayAs: Date()) }.count
+
+        var insights: [String] = []
+        if let topSource {
+            insights.append(isEnglish
+                ? "Primary archive source: \(topSource.key) (\(topSource.value) files)."
+                : "当前归档主来源是 \(topSource.key)，累计 \(topSource.value) 个文件。")
+        }
+        insights.append(isEnglish
+            ? "Modified files account for \(Int(modifiedRatio * 100))% of archived history."
+            : "归档历史中约 \(Int(modifiedRatio * 100))% 属于 AI 实际修改过的文件。")
+        insights.append(isEnglish
+            ? "\(recentCount) files were archived today."
+            : "今天已有 \(recentCount) 个文件进入归档统计池。")
+        return insights
+    }
+
     var endpointText: String {
         integration.effectiveEndpointText
     }
 
     var listeningCountText: String {
         "文件 \(files.count)"
+    }
+
+    var filteredFilesCount: Int {
+        filteredFiles.count
+    }
+
+    var debugVisibleStateSummary: String {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let timeFilterText = timeFilter.isEnabled
+            ? "on:\(timeFilter.field.rawValue)"
+            : "off"
+        let monitoredRoots = fileListeningSettings.monitoredRoots
+        let rootsPreview = monitoredRoots.prefix(2).joined(separator: ",")
+        let rootsText = rootsPreview.isEmpty ? "none" : rootsPreview
+        let queryText = query.isEmpty ? "<empty>" : query
+        return "all=\(files.count) visible=\(filteredFilesCount) modified=\(modifiedFilesCount) search=\(queryText) time=\(timeFilterText) roots=\(rootsText)"
     }
 
     var modifiedFilesCount: Int {
@@ -430,6 +523,8 @@ final class FileWatchStore: NSObject, ObservableObject {
 
     func stopListeningToSelectedFiles() {
         guard !selectedFileIDs.isEmpty else { return }
+        let recordsToArchive = files.filter { selectedFileIDs.contains($0.id) }
+        archive(recordsToArchive, reason: .stopSelected)
         files.removeAll { selectedFileIDs.contains($0.id) }
         selectedFileIDs.removeAll()
         syncFocusedFileIfNeeded()
@@ -438,6 +533,7 @@ final class FileWatchStore: NSObject, ObservableObject {
     }
 
     func stopListening(to file: FileRecord) {
+        archive([file], reason: .stopListening)
         files.removeAll { $0.id == file.id }
         selectedFileIDs.remove(file.id)
         syncFocusedFileIfNeeded()
@@ -447,6 +543,7 @@ final class FileWatchStore: NSObject, ObservableObject {
 
     func clearAllListeningFiles() {
         guard !files.isEmpty else { return }
+        archive(files, reason: .clearAll)
         files.removeAll()
         selectedFileIDs.removeAll()
         focusedFileID = nil
@@ -593,9 +690,11 @@ final class FileWatchStore: NSObject, ObservableObject {
             statusText = files.isEmpty ? "已连接 OpenCode，等待文件事件" : "已连接 OpenCode，已收集 \(files.count) 个文件"
             persistIntegration()
 
-        case let .fileReference(path, referencedAt, isModified):
-            OpenCodeDebugLogger.log("handle_file_reference path=\(path)")
-            ingestFile(at: path, referencedAt: referencedAt, sourceName: "OpenCode", isModified: isModified)
+        case let .fileReferences(references):
+            for reference in references {
+                OpenCodeDebugLogger.log("handle_file_reference path=\(reference.path)")
+                ingestFile(at: reference.path, referencedAt: reference.referencedAt, sourceName: "OpenCode", isModified: reference.isModified)
+            }
         }
     }
 
@@ -640,7 +739,7 @@ final class FileWatchStore: NSObject, ObservableObject {
         updateStatusText()
         persistIntegration()
         persistFiles()
-        OpenCodeDebugLogger.log("ingest_file_success path=\(url.path) total=\(files.count)")
+        OpenCodeDebugLogger.log("ingest_file_success path=\(url.path) total=\(files.count) visible=\(filteredFilesCount) modified=\(modifiedFilesCount)")
     }
 
     private func startCodexWatcherIfNeeded() {
@@ -679,6 +778,7 @@ final class FileWatchStore: NSObject, ObservableObject {
         let openCodeText = integration.connectionSummary
         let fileText = files.isEmpty ? "等待文件事件" : "已收集 \(files.count) 个文件"
         statusText = "\(openCodeText) · Codex 监听中 · \(fileText)"
+        OpenCodeDebugLogger.log("ui_state \(debugVisibleStateSummary)")
     }
 
     private func persistIntegration() {
@@ -708,12 +808,24 @@ final class FileWatchStore: NSObject, ObservableObject {
         userDefaults.set(data, forKey: filesKey)
     }
 
+    private func persistArchivedFiles() {
+        guard let data = try? JSONEncoder().encode(archivedFiles) else { return }
+        userDefaults.set(data, forKey: archivedFilesKey)
+    }
+
     private func syncFocusedFileIfNeeded() {
         guard let focusedFileID else { return }
         guard filteredFiles.contains(where: { $0.id == focusedFileID }) else {
             self.focusedFileID = nil
             return
         }
+    }
+
+    private func archive(_ records: [FileRecord], reason: ArchiveRecord.ArchiveReason) {
+        guard !records.isEmpty else { return }
+        let newRecords = records.map { ArchiveRecord(file: $0, reason: reason) }
+        archivedFiles = (newRecords + archivedFiles).sorted { $0.activityAt > $1.activityAt }
+        persistArchivedFiles()
     }
 
     private var fileSortComparator: (FileRecord, FileRecord) -> Bool {
@@ -732,15 +844,40 @@ final class FileWatchStore: NSObject, ObservableObject {
 
     private func matchesTimeFilter(_ file: FileRecord) -> Bool {
         guard let range = timeFilter.range else { return true }
-        let targetDate: Date
         switch timeFilter.field {
         case .referencedAt:
-            targetDate = file.lastReferencedAt
+            return range.contains(file.lastReferencedAt)
         case .modifiedAt:
-            guard let modifiedEventAt = file.lastModifiedEventAt else { return false }
-            targetDate = modifiedEventAt
+            guard let modifiedEventAt = file.lastModifiedEventAt else {
+                return false
+            }
+            return range.contains(modifiedEventAt)
         }
-        return range.contains(targetDate)
+    }
+
+    private func sanitizeTimeFilterIfNeeded() {
+        guard timeFilter.isEnabled else { return }
+
+        if timeFilter.field == .modifiedAt,
+           !files.isEmpty,
+           !files.contains(where: { $0.lastModifiedEventAt != nil }) {
+            OpenCodeDebugLogger.log("time_filter_sanitized reason=no_modified_events fallback=disable_modified_filter")
+            timeFilter = TimeFilterSettings()
+            persistTimeFilter()
+            return
+        }
+
+        let visibleFileCount = files.filter { file in
+            let matchesRoots = shouldAcceptFile(at: file.path)
+            let matchesTime = matchesTimeFilter(file)
+            return matchesRoots && matchesTime
+        }.count
+
+        if !files.isEmpty, visibleFileCount == 0 {
+            OpenCodeDebugLogger.log("time_filter_sanitized reason=no_visible_files fallback=disable_time_filter")
+            timeFilter = TimeFilterSettings()
+            persistTimeFilter()
+        }
     }
 
     private func markAsRead(_ file: FileRecord) {
@@ -814,14 +951,26 @@ final class FileWatchStore: NSObject, ObservableObject {
 
     private func shouldAcceptFile(at path: String) -> Bool {
         let normalizedPath = URL(fileURLWithPath: path).standardizedFileURL.path
+        let acceptancePaths = candidatePathsForAcceptance(for: normalizedPath)
         let monitoredRoots = fileListeningSettings.monitoredRoots
         let ignoredRoots = fileListeningSettings.ignoredRoots
 
-        if !monitoredRoots.isEmpty, !monitoredRoots.contains(where: { normalizedPath.hasPrefix(URL(fileURLWithPath: $0).standardizedFileURL.path + "/") || normalizedPath == URL(fileURLWithPath: $0).standardizedFileURL.path }) {
+        OpenCodeDebugLogger.log("acceptance_check path=\(normalizedPath) candidates=\(acceptancePaths.joined(separator: ",")) monitored=\(monitoredRoots.joined(separator: ",")) ignored=\(ignoredRoots.joined(separator: ","))")
+
+        if !monitoredRoots.isEmpty,
+           !monitoredRoots.contains(where: { root in
+                let normalizedRoot = URL(fileURLWithPath: root).standardizedFileURL.path
+                return acceptancePaths.contains(where: { isPath($0, within: normalizedRoot) })
+            }) {
+            OpenCodeDebugLogger.log("acceptance_rejected reason=outside_monitored_roots path=\(normalizedPath)")
             return false
         }
 
-        if ignoredRoots.contains(where: { normalizedPath.hasPrefix(URL(fileURLWithPath: $0).standardizedFileURL.path + "/") || normalizedPath == URL(fileURLWithPath: $0).standardizedFileURL.path }) {
+        if ignoredRoots.contains(where: { root in
+            let normalizedRoot = URL(fileURLWithPath: root).standardizedFileURL.path
+            return acceptancePaths.contains(where: { isPath($0, within: normalizedRoot) })
+        }) {
+            OpenCodeDebugLogger.log("acceptance_rejected reason=within_ignored_roots path=\(normalizedPath)")
             return false
         }
 
@@ -829,18 +978,136 @@ final class FileWatchStore: NSObject, ObservableObject {
            let attributes = try? FileManager.default.attributesOfItem(atPath: normalizedPath),
            let fileSize = attributes[.size] as? NSNumber,
            fileSize.intValue == 0 {
+            OpenCodeDebugLogger.log("acceptance_rejected reason=empty_file path=\(normalizedPath)")
             return false
         }
 
+        OpenCodeDebugLogger.log("acceptance_allowed path=\(normalizedPath)")
         return true
     }
 
+    private func candidatePathsForAcceptance(for path: String) -> [String] {
+        var paths = [path]
+        if let aliasedPath = resolveOpenCodeWorktreeAlias(for: path), aliasedPath != path {
+            OpenCodeDebugLogger.log("acceptance_path_alias original=\(path) alias=\(aliasedPath)")
+            paths.append(aliasedPath)
+        }
+        return paths
+    }
+
+    private func resolveOpenCodeWorktreeAlias(for path: String) -> String? {
+        let normalizedPath = URL(fileURLWithPath: path).standardizedFileURL.path
+        let worktreeBasePath = NSString(string: "~/.local/share/opencode/worktree").expandingTildeInPath
+        let worktreeBaseURL = URL(fileURLWithPath: worktreeBasePath, isDirectory: true).standardizedFileURL
+
+        guard isPath(normalizedPath, within: worktreeBaseURL.path) else {
+            return nil
+        }
+
+        OpenCodeDebugLogger.log("opencode_worktree_alias_lookup path=\(normalizedPath) base=\(worktreeBaseURL.path)")
+
+        var currentURL = URL(fileURLWithPath: normalizedPath).deletingLastPathComponent().standardizedFileURL
+        while isPath(currentURL.path, within: worktreeBaseURL.path) {
+            let currentPath = currentURL.path
+            if let cachedRepositoryRoot = openCodeWorktreePathAliases[currentPath] {
+                OpenCodeDebugLogger.log("opencode_worktree_cache_hit worktree=\(currentPath) repo=\(cachedRepositoryRoot)")
+                return aliasPath(normalizedPath, fromWorktreeRoot: currentPath, toRepositoryRoot: cachedRepositoryRoot)
+            }
+
+            let gitMetadataURL = currentURL.appendingPathComponent(".git")
+            var isDirectory: ObjCBool = false
+            if FileManager.default.fileExists(atPath: gitMetadataURL.path, isDirectory: &isDirectory), !isDirectory.boolValue,
+               let gitMetadata = try? String(contentsOf: gitMetadataURL, encoding: .utf8),
+               let repositoryRoot = repositoryRootForOpenCodeWorktree(from: gitMetadata, worktreeRoot: currentPath) {
+                openCodeWorktreePathAliases[currentPath] = repositoryRoot
+                let aliasedPath = aliasPath(normalizedPath, fromWorktreeRoot: currentPath, toRepositoryRoot: repositoryRoot)
+                OpenCodeDebugLogger.log("opencode_worktree_mapped worktree=\(currentPath) repo=\(repositoryRoot) mapped=\(aliasedPath ?? "<nil>")")
+                return aliasedPath
+            }
+
+            if FileManager.default.fileExists(atPath: gitMetadataURL.path, isDirectory: &isDirectory) {
+                OpenCodeDebugLogger.log("opencode_worktree_git_probe worktree=\(currentPath) gitPath=\(gitMetadataURL.path) isDirectory=\(isDirectory.boolValue)")
+            }
+
+            let parentURL = currentURL.deletingLastPathComponent().standardizedFileURL
+            guard parentURL.path != currentURL.path else {
+                break
+            }
+            currentURL = parentURL
+        }
+
+        return nil
+    }
+
+    private func repositoryRootForOpenCodeWorktree(from gitMetadata: String, worktreeRoot: String) -> String? {
+        guard let firstLine = gitMetadata.components(separatedBy: .newlines).first?.trimmingCharacters(in: .whitespacesAndNewlines),
+               firstLine.hasPrefix("gitdir:") else {
+            OpenCodeDebugLogger.log("opencode_worktree_git_parse_failed reason=missing_gitdir worktree=\(worktreeRoot)")
+            return nil
+        }
+
+        let gitDirectory = firstLine.dropFirst("gitdir:".count).trimmingCharacters(in: .whitespacesAndNewlines)
+        let expandedGitDirectory = NSString(string: gitDirectory).expandingTildeInPath
+        let normalizedGitDirectory: String
+        if expandedGitDirectory.hasPrefix("/") {
+            normalizedGitDirectory = URL(fileURLWithPath: expandedGitDirectory).standardizedFileURL.path
+        } else {
+            normalizedGitDirectory = URL(fileURLWithPath: worktreeRoot, isDirectory: true)
+                .appendingPathComponent(expandedGitDirectory)
+                .standardizedFileURL.path
+        }
+
+        OpenCodeDebugLogger.log("opencode_worktree_gitdir_resolved worktree=\(worktreeRoot) gitdir=\(normalizedGitDirectory)")
+
+        if let range = normalizedGitDirectory.range(of: "/.git/worktrees/") {
+            return String(normalizedGitDirectory[..<range.lowerBound])
+        }
+
+        if normalizedGitDirectory.hasSuffix("/.git") {
+            return URL(fileURLWithPath: normalizedGitDirectory).deletingLastPathComponent().standardizedFileURL.path
+        }
+
+        return nil
+    }
+
+    private func aliasPath(_ path: String, fromWorktreeRoot worktreeRoot: String, toRepositoryRoot repositoryRoot: String) -> String? {
+        guard isPath(path, within: worktreeRoot) else {
+            return nil
+        }
+
+        let relativePath = String(path.dropFirst(worktreeRoot.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !relativePath.isEmpty else {
+            return repositoryRoot
+        }
+
+        return URL(fileURLWithPath: repositoryRoot, isDirectory: true)
+            .appendingPathComponent(relativePath)
+            .standardizedFileURL.path
+    }
+
+    private func isPath(_ path: String, within root: String) -> Bool {
+        path == root || path.hasPrefix(root + "/")
+    }
+
     private func configurationFileURL() -> URL {
-        let supportDirectory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSString(string: "~/Library/Application Support").expandingTildeInPath)
-        let appDirectory = supportDirectory.appendingPathComponent("AIFileBar", isDirectory: true)
+        let appDirectory = Self.configurationDirectoryURL()
         try? FileManager.default.createDirectory(at: appDirectory, withIntermediateDirectories: true)
         return appDirectory.appendingPathComponent("settings.json")
+    }
+
+    private static func loadPersistedConfiguration() -> AppConfigurationFile? {
+        let url = configurationDirectoryURL().appendingPathComponent("settings.json")
+        guard let data = try? Data(contentsOf: url) else {
+            return nil
+        }
+
+        return try? JSONDecoder().decode(AppConfigurationFile.self, from: data)
+    }
+
+    private static func configurationDirectoryURL() -> URL {
+        let supportDirectory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSString(string: "~/Library/Application Support").expandingTildeInPath)
+        return supportDirectory.appendingPathComponent("AIFileBar", isDirectory: true)
     }
 
     private func ensureConfigurationFileExists(at url: URL) {

@@ -17,4 +17,7 @@ enum AppThemeColors {
     static let popoverBackground = Color(nsColor: .windowBackgroundColor)
     static let tintText = Color.accentColor
     static let folderTint = Color(nsColor: .systemYellow)
+    static let timelineNode = Color.accentColor
+    static let timelineLine = Color(nsColor: .separatorColor).opacity(0.72)
+    static let timelineModifiedFill = Color.accentColor.opacity(0.16)
 }
