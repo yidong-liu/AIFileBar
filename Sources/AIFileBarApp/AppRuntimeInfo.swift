@@ -1,8 +1,8 @@
 import Foundation
 
 enum AppRuntimeInfo {
-    static let currentVersion = "0.1.0"
-    static let currentBuild = "1"
+    static let currentVersion = "0.2.0"
+    static let currentBuild = "2"
     static let repositoryOwner = "yidong-liu"
     static let repositoryName = "AIFileBar"
 
